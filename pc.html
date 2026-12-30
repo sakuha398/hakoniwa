@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta name="google-site-verification" content="spnyFyLUVgf_teZaiAa7TSXLiLQ-RNMPjViGfn-BWyE" />
+<meta name="description" content="大地の箱庭は、川や氷河、地震、噴火、隕石で変わる大地と、文明の興亡を眺める3D箱庭シミュレーションゲームです。">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>大地の箱庭（PC版）</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#10211f">
+
+<meta name="claude:search" content="地形を盛り上げたり削ったりして、雨と気温を変えながら世界を育てる箱庭シミュレーションゲーム。川が大地を削り、森が広がり、動物が増える。惑星づくり・テラフォーミング系。">
+<style>
+:root{--bg:#e6ebe8;--fg:#18302f;--sub:#56706c;--card:#f8faf9;--on:#176b68;--ont:#fff;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#10211f;--fg:#e2eeeb;--sub:#91aca7;--card:#1a302d;--on:#69c9bd;--ont:#08201d;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#10211f;--fg:#e2eeeb;--sub:#91aca7;--card:#1a302d;--on:#69c9bd;--ont:#08201d;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 "Hiragino Maru Gothic ProN","Yu Gothic",sans-serif}
+html,body{height:100%;overflow:hidden}
+main{height:100%;max-width:900px;margin:auto;padding:6px 8px;display:flex;flex-direction:column;gap:5px}
+#view{flex:1;min-height:0;position:relative;border-radius:8px;overflow:hidden;background:linear-gradient(#41698f,#8fb0c6 40%,#cbd6d8 62%,#66797c);color:#10282a;--card:#eef6f4}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+#goal,#stat,#hint{position:absolute;left:8px;right:8px;pointer-events:none;font-size:12px;text-shadow:0 0 4px var(--card),0 0 4px var(--card)}
+#goal{top:5px;font-weight:700}#stat{white-space:pre-line;bottom:5px;font-variant-numeric:tabular-nums}#hint{bottom:48px}
+.row{display:flex;gap:5px}
+button{flex:1;min-height:38px;border:0;border-radius:8px;background:var(--card);color:var(--fg);font:inherit;font-size:13px;padding:0 4px}
+button[aria-pressed=true]{background:var(--on);color:var(--ont)}
+label{display:grid;grid-template-columns:4em 1fr 3.5em;align-items:center;gap:8px;font-size:13px}
+input{width:100%;margin:0;height:24px;accent-color:var(--on)}
+main{max-width:none;padding:10px;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr) 190px;gap:10px}
+.row{flex-direction:column}button{flex:none;min-height:52px;font-size:15px;cursor:pointer}#goal,#stat{font-size:16px}
+</style>
+</head>
+<body>
+<main>
+<div id="view"><div id="goal" aria-live="polite"></div><div id="hint">右ドラッグで回転、ホイールで拡大。キー：1回転 2盛る 3削る Space停止 F速度 N新世界 矢印で回転</div><div id="stat"></div></div>
+<div class="row" id="tools"><button id="play">停止</button><button id="fast">x1</button><button id="new">新世界</button></div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+let SEA=.3,CT=17,CR=50,clim=1,ice;const N=96,S=N*N,$=id=>document.getElementById(id);
+let h,w,m,v,springs,civ,houses=0,mon,age,rest,era,msg,year,tool=0,run=true,down=null,st={};
+const view=$('view'),R=new THREE.WebGLRenderer({antialias:true,alpha:true}),cv=R.domElement,scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(40,1,1,1000);
+R.setPixelRatio(Math.min(2,devicePixelRatio));R.shadowMap.enabled=true;R.toneMapping=THREE.ACESFilmicToneMapping;R.toneMappingExposure=1.2;R.shadowMap.type=THREE.PCFSoftShadowMap;view.prepend(cv);
+scene.add(new THREE.HemisphereLight(0xffffff,0x445544,.6));const sun=new THREE.DirectionalLight(0xfff1da,1.15);sun.position.set(-75,48,35);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);sun.shadow.bias=-.001;sun.shadow.radius=3;const fill=new THREE.DirectionalLight(0x8fb4e8,.3);fill.position.set(60,30,-50);scene.add(fill);Object.assign(sun.shadow.camera,{left:-70,right:70,top:70,bottom:-70,far:250});scene.add(sun);
+const geo=new THREE.PlaneGeometry(95,95,190,190);geo.rotateX(-Math.PI/2);const P=geo.attributes.position,F=191,C=new Float32Array(F*F*3),B=new Float32Array(S*3);geo.setAttribute('color',new THREE.BufferAttribute(C,3));
+const land3=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({vertexColors:true,roughness:.93,metalness:0}));land3.receiveShadow=land3.castShadow=true;scene.add(land3);
+const sea=new THREE.Mesh(new THREE.PlaneGeometry(95,95,95,95),new THREE.MeshPhongMaterial({color:0x2a8fc0,transparent:true,opacity:.6,shininess:160,specular:0xfff0cc}));sea.rotation.x=-Math.PI/2;sea.position.y=SEA*32-12;sea.receiveShadow=true;const WC=new Float32Array(S*4);sea.geometry.setAttribute('color',new THREE.BufferAttribute(WC,4));sea.material.vertexColors=true;sea.material.color.set(0xffffff);sea.material.opacity=1;scene.add(sea);
+const rough=(g,a)=>{const p=g.attributes.position;for(let i=0;i<p.count;i++){const x=p.getX(i),y=p.getY(i),z=p.getZ(i),k=1+Math.sin(x*9.1+y*5.3)*Math.cos(z*7.7+y*3.1)*a;p.setXYZ(i,x*k,y*(1+(k-1)*.5),z*k)}g.computeVertexNormals();return g};
+const inst=(ge,col,n)=>{const o=new THREE.InstancedMesh(ge,new THREE.MeshLambertMaterial({color:col}),n);o.frustumCulled=false;o.castShadow=o.receiveShadow=true;scene.add(o);return o};
+const trees=inst(rough(new THREE.ConeGeometry(.75,1.9,11,4),.28),0x1f5c34,4800),trunks=inst(new THREE.CylinderGeometry(.14,.2,1,5),0x6b4a2f,2400),walls=inst(new THREE.BoxGeometry(.8,1,.8),0xf1e6cf,600),rubble=inst(new THREE.BoxGeometry(.5,.25,.35),0x9a8c7c,1800),roofs=inst(new THREE.CylinderGeometry(.62,.62,1,3).rotateZ(Math.PI/2).rotateX(-Math.PI/2),0xb5452f,600),dm=new THREE.Object3D();
+const yAt=i=>(h[i]+(h[i]<SEA?0:Math.min(.03,w[i])))*32-12+Math.max(0,h[i]-.58)*16+ice[i]*40;
+const hs=i=>{let x=Math.imul(i+1,2654435761);x=Math.imul(x^x>>>15,2246822519);return((x^x>>>13)>>>0)/4294967296};
+const G=(()=>{const n=noise();return Float32Array.from({length:S},(_,i)=>n(i%N/7,(i/N|0)/7))})();
+const put=(o,k,i,up,j=0)=>{dm.position.set(i%N-47.5+(hs(i+S)-.5)*j,yAt(i)+up,(i/N|0)-47.5+(hs(i+2*S)-.5)*j);dm.updateMatrix();o.setMatrixAt(k,dm.matrix)};
+const leafy=inst(rough(new THREE.IcosahedronGeometry(.95,2),.22),0xffffff,4800),shrubs=inst(rough(new THREE.IcosahedronGeometry(.55,1),.3),0xffffff,1200),fronds=inst(new THREE.ConeGeometry(1.4,.6,6),0x3f9a45,2400),cactus=inst(new THREE.CylinderGeometry(.25,.28,1.7,7),0x4f8a4a,300),tint=new THREE.Color();
+leafy.setColorAt(0,tint);trees.material.color.set(0xffffff);trees.setColorAt(0,tint);shrubs.setColorAt(0,tint);
+const win=document.createElement('canvas');win.width=win.height=64;{const q=win.getContext('2d');q.fillStyle='#fff';q.fillRect(0,0,64,64);q.fillStyle='#355566';for(const x of[10,40])q.fillRect(x,14,14,16);q.fillStyle='#7a4a2c';q.fillRect(26,40,13,24)}
+walls.material.map=new THREE.CanvasTexture(win);roofs.material.color.set(0xffffff);roofs.setColorAt(0,tint);
+const size3=(i,a)=>{const k=a*.8+hs(i+3*S)*.7;dm.scale.set(k,k,k)};
+const M=c=>new THREE.MeshLambertMaterial({color:c}),sand=M(0xe0bd72),gold=M(0xffd24a),marble=M(0xf4efe2),red=M(0x9c3b2c),moss=M(0x77806a),mons=new THREE.Group();scene.add(mons);let monKey='';
+const box=new THREE.BoxGeometry(1,1,1),col=new THREE.CylinderGeometry(.5,.5,1,8),pyr=new THREE.ConeGeometry(.72,1,4).rotateY(Math.PI/4);
+const brick=document.createElement('canvas');brick.width=brick.height=64;{const q=brick.getContext('2d');q.fillStyle='#eee';q.fillRect(0,0,64,64);for(let y=0;y<4;y++)for(let x=-1;x<4;x++){const c=205+Math.random()*50|0;q.fillStyle=`rgb(${c},${c},${c})`;q.fillRect(x*20+(y%2)*10+1,y*16+1,18,14)}}
+const bt=new THREE.CanvasTexture(brick);for(const t of[sand,marble,moss])t.map=bt;
+const drum=new THREE.CylinderGeometry(.5,.55,1,12),prism=new THREE.CylinderGeometry(.6,.6,1,3).rotateZ(Math.PI/2).rotateX(-Math.PI/2);
+function monument(o){const g=new THREE.Group(),d=o.dead,add=(ge,ma,x,y,z,a,b,c,ry=0,rz=0)=>{const e=new THREE.Mesh(ge,ma);e.position.set(x,y,z);e.scale.set(a,b,c);e.rotation.set(0,ry,rz);e.castShadow=e.receiveShadow=true;g.add(e)},r=k=>hs(o.i+k*S);
+if(o.type==0){const n=d?5:9;for(let k=0;k<n;k++){const a=6.4-k*.65;add(box,d&&(k+o.i)%3==0?moss:sand,d?(r(k)-.5)*.35:0,.25+k*.5,0,a,.5,a)}
+if(!d){add(pyr,gold,0,5.15,0,.9,1,.9);for(let k=0;k<9;k++)add(box,marble,0,.25+k*.5,3.25-k*.33,1.1,.5,.3)}}
+else{add(box,d?moss:marble,0,.15,0,6.8,.3,5);add(box,d?moss:marble,0,.45,0,6,.3,4.3);
+for(const x of[-2.4,-.8,.8,2.4])for(const z of[-1.6,1.6]){const t=d?.3+r((x+9)*z+20|0)*2:2.5;add(drum,d?moss:marble,x,.6+t/2,z,.55,t,.55);if(!d){add(box,marble,x,.66,z,.75,.15,.75);add(box,marble,x,3.1,z,.75,.18,.75)}}
+if(!d){add(box,sand,0,1.7,0,3.6,2.2,1.8);add(box,marble,0,3.35,0,6,.4,4.2);add(prism,red,0,3.9,0,6.2,1.4,4)}}
+if(d)for(let k=0;k<12;k++)add(k%2?box:drum,k%3?moss:sand,(r(k+30)-.5)*9,.25,(r(k+50)-.5)*8,.4+r(k+70),.4+r(k+80)*.4,.5+r(k+90)*.6,r(k)*6,k%2?r(k+5)-.5:1.57);
+g.position.set(o.i%N-47.5,yAt(o.i)-ice[o.i]*40-.2,(o.i/N|0)-47.5);mons.add(g)}
+const grain=Float32Array.from({length:F*F},Math.random),sk=new THREE.BufferGeometry(),SP=new Float32Array(380*4*6*3),SC=new Float32Array(SP.length);
+sk.setAttribute('position',new THREE.BufferAttribute(SP,3));sk.setAttribute('color',new THREE.BufferAttribute(SC,3));
+const skirt=new THREE.Mesh(sk,new THREE.MeshLambertMaterial({vertexColors:true,side:THREE.DoubleSide}));skirt.frustumCulled=false;scene.add(skirt);
+const fw=new THREE.PlaneGeometry(95,95,95,95).rotateX(-Math.PI/2),FC=new Float32Array(S*4);fw.setAttribute('color',new THREE.BufferAttribute(FC,4));
+const fresh=new THREE.Mesh(fw,new THREE.MeshPhongMaterial({vertexColors:true,transparent:true,depthWrite:false,shininess:160,specular:0xfff0cc}));fresh.frustumCulled=false;fresh.receiveShadow=true;scene.add(fresh);
+function freshWater(){const a=fw.attributes.position,ys=(i,z)=>z*32-12+Math.max(0,z-.58)*16+ice[i]*40;
+for(let i=0;i<S;i++){const k=WET[i];a.setY(i,k?ys(i,SF[i])+.35:ys(i,h[i])-.5);
+if(k&&tempAt(i)<-2)FC.set([.82,.9,.95,.95],i*4);else{const d=Math.min(1,Math.max(0,(SF[i]-h[i])*14));FC.set([.16-.13*d,.62-.36*d,.74-.2*d,k?Math.min(.92,.55+k*.3+d*.2):0],i*4)}}
+a.needsUpdate=fw.attributes.color.needsUpdate=true;fw.computeVertexNormals()}
+function terrain(){freshWater();for(let i=0;i<S;i++){const d=Math.min(1,Math.max(0,(SEA-h[i])*7));WC.set([.22-.2*d,.72-.48*d,.72-.24*d,.35+.5*d],i*4)}sea.geometry.attributes.color.needsUpdate=true;
+for(let z=0;z<F;z++)for(let x=0;x<F;x++){const k=z*F+x,a=(z>>1)*N+(x>>1),b=a+(x&1),c=a+(z&1)*N,d=c+(x&1),q=[a,b,c,d];
+let y=(yAt(a)+yAt(b)+yAt(c)+yAt(d))/4;const slope=Math.abs(h[a]-h[d])+Math.abs(h[b]-h[c]),land=y>SEA*32-12;
+const hi=Math.min(1,Math.max(0,h[a]-.66)*5);y+=hi*(Math.abs(Math.sin(x*.42+Math.sin(z*.23)*2.4)*Math.cos(z*.37+Math.sin(x*.19)*2))-.45)*1.8;
+if((x|z)&1)y+=(grain[k]-.5)*(land?Math.min(.9,slope*14):.2);P.setY(k,y);
+const rock=land?Math.min(.75,Math.max(0,slope-.035)*14):0,beach=land&&y<SEA*32-11.3&&tempAt(a)>0,n=.93+grain[k]*.14;
+const foam=y>SEA*32-12.45&&y<SEA*32-11.95&&tempAt(a)>-6,furrow=(civ[a]==1&&(z&1)?.75:1)*(1-Math.max(-.12,Math.min(.3,near(a).reduce((u,m2)=>u+h[m2]-h[a],0)*2.5)));
+const snow=Math.min(.92,Math.max(0,(y-15+grain[k]*2.5-slope*25)*.35));
+for(let j=0;j<3;j++){let col=(B[a*3+j]+B[b*3+j]+B[c*3+j]+B[d*3+j])/4;if(beach)col=[.85,.78,.56][j];col+=([.45,.41,.37][j]*(1+Math.sin(y*2.3)*.16)-col)*rock;if(!land)col*=Math.max(.45,1+(y-SEA*32+12)*.09);if(foam)col+=(1-col)*.65;col+=([.95,.97,1][j]-col)*snow;C[k*3+j]=col*n*furrow}}
+let o=0;const edge=[t=>t,t=>190*F+t,t=>t*F,t=>t*F+190];
+for(const e of edge)for(let t=0;t<190;t++){const a=e(t),b=e(t+1),pt=(k,y,cl)=>{SP.set([P.getX(k),y,P.getZ(k)],o);SC.set(cl,o);o+=3},
+band=(y1,y2,cl)=>{pt(a,y1(a),cl);pt(b,y1(b),cl);pt(a,y2(a),cl);pt(b,y1(b),cl);pt(b,y2(b),cl);pt(a,y2(a),cl)},top=k=>P.getY(k),mid=k=>Math.min(top(k),-9),low=()=>-12.5;
+band(top,mid,[.55,.38,.22]);band(mid,low,[.34,.25,.2])}
+sk.attributes.position.needsUpdate=sk.attributes.color.needsUpdate=true;sk.computeVertexNormals()}
+const canvasTex=(size,base,draw,rep)=>{const c=document.createElement('canvas');c.width=c.height=size;const q=c.getContext('2d');q.fillStyle=base;q.fillRect(0,0,size,size);draw(q);const t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(rep,rep);return t};
+const tex=canvasTex(128,'#777',q=>{for(let i=0;i<500;i++){q.fillStyle=i%2?'#999':'#555';q.fillRect(Math.random()*128,Math.random()*128,3+Math.random()*9,2)}},6);sea.material.bumpMap=tex;sea.material.bumpScale=.5;fresh.material.bumpMap=tex;fresh.material.bumpScale=.5;
+const dt2=canvasTex(256,'#eee',q=>{for(let i=0;i<9000;i++){const c=190+Math.random()*65|0;q.fillStyle=`rgb(${c},${c},${c})`;q.fillRect(Math.random()*256,Math.random()*256,1+Math.random()*3,1+Math.random()*3)}},7);
+Object.assign(land3.material,{map:dt2,bumpMap:dt2,bumpScale:.45});scene.fog=new THREE.Fog(0xbcd0d6,200,400);
+const dot=document.createElement('canvas');dot.width=dot.height=32;{const q=dot.getContext('2d'),r=q.createRadialGradient(16,16,2,16,16,16);r.addColorStop(0,'#fff');r.addColorStop(1,'#fff0');q.fillStyle=r;q.fillRect(0,0,32,32)}
+const cloud=(col,size,op)=>{const ge=new THREE.BufferGeometry();ge.setAttribute('position',new THREE.BufferAttribute(new Float32Array(2400),3));const o=new THREE.Points(ge,new THREE.PointsMaterial({color:col,size,map:new THREE.CanvasTexture(dot),transparent:true,opacity:op,depthWrite:false}));o.frustumCulled=false;scene.add(o);return{o,list:[]}};
+const kinds=[cloud(0x6f6a68,7,.6),cloud(0xff7a18,2,1),cloud(0xd8d2cc,4,.7),cloud(0x7a6450,.9,1)],glow=new THREE.PointLight(0xff5a10,0,45);scene.add(glow);
+function emit(i,k,vx,vy,vz,life){const l=kinds[k].list;if(l.length<800)l.push({x:i%N-47.5,y:yAt(i)+1,z:(i/N|0)-47.5,vx,vy,vz,life})}
+const R1=a=>(Math.random()-.5)*a;
+function particles(s){glow.intensity=0;if(vol&&run){const o=vol;if(o.t<80){if(Math.random()<.3)emit(o.i,2,R1(1),3,R1(1),2)}else if(o.t<360){
+for(let k=0;k<5;k++)emit(o.i,0,R1(4),12+Math.random()*8,R1(4),4.5);for(let k=0;k<3;k++)emit(o.i,1,R1(20),8+Math.random()*14,R1(20),3);
+glow.position.set(o.i%N-47.5,yAt(o.i)+4,(o.i/N|0)-47.5);glow.intensity=2+Math.random()}}
+kinds.forEach((c,k)=>{const a=c.o.geometry.attributes.position;if(run)c.list=c.list.filter(p=>{p.x+=p.vx*s;p.y+=p.vy*s;p.z+=p.vz*s;p.life-=s;
+if(k==1||k==3)p.vy-=14*s;else if(k==0){p.vy*=1-s*.5;if(vol&&p.y>18){p.vx+=vol.wx*9*s;p.vz+=vol.wz*9*s}}return p.life>0&&p.y>-12});
+c.list.forEach((p,j)=>a.setXYZ(j,p.x,p.y,p.z));c.o.geometry.setDrawRange(0,c.list.length);a.needsUpdate=true})}
+const SN=new Float32Array(2100).map((_,k)=>k%3==1?Math.random()*45-8:Math.random()*95-47.5),sg=new THREE.BufferGeometry();sg.setAttribute('position',new THREE.BufferAttribute(SN,3));
+const snowfall=new THREE.Points(sg,new THREE.PointsMaterial({color:0xffffff,size:.7,map:new THREE.CanvasTexture(dot),transparent:true,depthWrite:false}));scene.add(snowfall);
+const warmC=new THREE.Color(0xfff1da),coldC=new THREE.Color(0xcfe0ff);let skyK=-1;
+function weather(s){const cold=(1-clim)/2;sea.position.y=SEA*32-12;sun.color.copy(warmC).lerp(coldC,cold);
+snowfall.visible=cold>.55;sg.setDrawRange(0,Math.max(0,(cold-.55)*1500|0));if(run)for(let k=0;k<700;k++){SN[k*3+1]-=s*6;SN[k*3]+=s*Math.sin(k+SN[k*3+1]*.3);if(SN[k*3+1]<-8)SN[k*3+1]=37}sg.attributes.position.needsUpdate=true;
+const k=Math.round(cold*10);if(k!=skyK){skyK=k;const f=(a,b)=>`rgb(${a.map((x,j)=>x+(b[j]-x)*k/10|0)})`;view.style.background=`linear-gradient(${f([65,105,143],[62,74,100])},${f([143,176,198],[150,164,188])} 40%,${f([203,214,216],[214,222,234])} 62%,${f([102,121,124],[108,122,142])})`}}
+const ball=new THREE.Mesh(new THREE.IcosahedronGeometry(2.6,1),new THREE.MeshBasicMaterial({color:0xffe0a0}));scene.add(ball);
+const shock=new THREE.Mesh(new THREE.RingGeometry(.9,1,64).rotateX(-Math.PI/2),new THREE.MeshBasicMaterial({color:0xfff0d0,transparent:true,side:THREE.DoubleSide,depthWrite:false}));scene.add(shock);
+function meteorView(s){ball.visible=!!met;if(met){const k=Math.max(0,1-met.t/40),X=met.i%N-47.5,Z=(met.i/N|0)-47.5;ball.position.set(X-k*60,yAt(met.i)+k*85,Z-k*25);
+shock.position.set(X,yAt(met.i)+3,Z);const q=ball.position;if(run)for(let j=0;j<3;j++){const l=kinds[j?1:0].list;if(l.length<800)l.push({x:q.x+R1(3),y:q.y+R1(3),z:q.z+R1(3),vx:R1(4),vy:6,vz:R1(4),life:.8})}}
+if(wave<99)wave+=s*45;shock.visible=wave<70;shock.scale.set(wave+1,1,wave+1);shock.material.opacity=Math.max(0,1-wave/70);
+if(flash>0){flash=Math.max(0,flash-s*1.2);shake=Math.max(shake,flash*5);cv.style.filter=`brightness(${1+flash*2.5})`}}
+let last=0;
+function animate(t){requestAnimationFrame(animate);if(t-last<33)return;const dt=Math.min(100,t-last);last=t;
+tex.offset.set(t*.000012,t*.000007);weather(dt/1000);particles(dt/1000);shake=run?(eq?1.4:vol&&vol.t<360?(vol.t<80?.25:.5):0):0;meteorView(dt/1000);render()}
+const done=(o,n)=>{o.count=n;o.instanceMatrix.needsUpdate=true};
+let yaw=.6,pitch=.75,dist=155;
+let lava,rock,ash,sed,ero,sus,vol=null,cool=0,eq=null,shake=0,plates,TS,met=null,flash=0,wave=99;
+let WET=new Float32Array(9216),SF=new Float32Array(9216);
+function climate(){clim=Math.cos(year*6.283/1600);CT=Math.round((9.5+8*clim+Math.sin(year/97))*10)/10;CR=40+14*clim+8*Math.sin(year/131);SEA=.3-.018*(1-clim)}
+function noise(){const r=Array.from({length:289},Math.random);return(x,y)=>{const X=x|0,Y=y|0,a=x-X,b=y-Y,p=(i,j)=>r[((Y+j)%17)*17+(X+i)%17],s=a*a*(3-2*a),t=b*b*(3-2*b);return(p(0,0)*(1-s)+p(1,0)*s)*(1-t)+(p(0,1)*(1-s)+p(1,1)*s)*t}}
+function init(){const n=noise();h=new Float32Array(S);w=new Float32Array(S);m=new Float32Array(S);v=new Float32Array(S);
+for(let i=0;i<S;i++){const x=i%N,y=i/N|0,d=Math.hypot(x-48,y-48)/48;h[i]=.55*n(x/24,y/24)+.28*n(x/10,y/10)+.12*n(x/4,y/4)+.3-.32*d*d}
+lava=new Float32Array(S);rock=new Float32Array(S);ash=new Float32Array(S);sed=new Float32Array(S);ero=new Float32Array(S);sus=new Float32Array(S);vol=null;cool=0;eq=null;shake=0;met=null;flash=0;wave=99;WET.fill(0);ice=new Float32Array(S);SEA=.3;CT=17;CR=50;clim=1;plates=Array.from({length:5},()=>({x:Math.random()*N,y:Math.random()*N,a:Math.random()*6.283}));TS=null;springs=[];civ=new Uint8Array(S);houses=0;mon=[];age=0;rest=0;era=1;msg='';year=0}
+const near0=i=>{const x=i%N,a=[];if(x>0)a.push(i-1);if(x<N-1)a.push(i+1);if(i>=N)a.push(i-N);if(i<S-N)a.push(i+N);return a};
+const NB=Array.from({length:S},(_,i)=>near0(i)),near=i=>NB[i];
+const tempAt=i=>CT-Math.max(0,h[i]-SEA)*45-cool;
+function step(){climate();const rain=CR/100,T=CT,dry=.93-Math.max(0,T)*.0012;
+springs=springs.filter(s=>h[s]>=SEA&&rock[s]<.5&&Math.random()>.0006);
+if(springs.length<2+rain*8&&rain>0&&Math.random()<.02){let i=Math.random()*S|0;for(let k=0;k<8;k++){const j=Math.random()*S|0;if(h[j]>h[i])i=j}
+if(h[i]>.45&&rock[i]<.5&&!civ[i]&&!springs.some(s=>Math.hypot(s%N-i%N,(s/N|0)-(i/N|0))<10))springs.push(i)}
+for(const s of springs)w[s]+=.03;
+for(let i=0;i<S;i++){if(h[i]<SEA){w[i]=SEA-h[i];continue}w[i]+=rain*.0005}
+const odd=year%2;
+for(let k=0;k<S;k++){const i=odd?S-1-k:k;if(h[i]<SEA||w[i]<1e-4)continue;
+let j=i,low=h[i]+w[i];for(const n of near(i))if(h[n]+w[n]<low){low=h[n]+w[n];j=n}
+if(j==i)continue;const q=Math.min(w[i],(h[i]+w[i]-low)/2);w[i]-=q;w[j]+=q;
+const e=Math.min(.003,q*Math.max(0,h[i]-h[j])*5)*(1-v[i]*.7)*(1-rock[i]*.7);h[i]-=e;ero[i]=Math.min(1,ero[i]+e*200);
+let load=sus[i]+e;sus[i]=0;const dep=load*(h[j]<SEA?.6:h[i]-h[j]<.008?.25:.02);h[j]+=dep;sed[j]=Math.min(1,sed[j]+dep*200);sus[j]+=load-dep;
+if(q>.002){const b=near(i)[year%near(i).length];if(b!=j&&h[b]>h[i]){const c=Math.min(.0004,(h[b]-h[i])*.02)*(1-v[b]*.8);h[b]-=c;sus[j]+=c;ero[b]=Math.min(1,ero[b]+c*300)}}}
+for(let i=0;i<S;i++){sed[i]*=.999;ero[i]*=.998;rock[i]*=.9993;ash[i]*=.998}
+if(year%10==0)hydro();glaciers();tectonics();volcano();quake();meteor();
+for(let i=0;i<S;i++){const ns=near(i);let a=0;
+for(const n of ns){a+=m[n];const d=h[i]-h[n];if(d>.05){const q=(d-.05)*.1;h[i]-=q;h[n]+=q}}
+if(h[i]>=SEA)w[i]*=dry;
+m[i]=w[i]>.004||WET[i]?1:Math.min(1,a/ns.length*(.97-Math.max(0,T-20)*.004)+rain*.022);
+const t=tempAt(i),goalV=(h[i]<SEA||w[i]>.02||t<-2||t>40)?0:Math.max(0,Math.min(1,(m[i]-.2)*1.8+ash[i]*(ash[i]<.3?1:0)))*(rock[i]>.35||ash[i]>.4?0:1);
+v[i]+=(goalV-v[i])*.02}
+life();year++}
+const ok=i=>!WET[i]&&ice[i]<.004&&lava[i]<.001&&ash[i]<.6&&rock[i]<.5&&h[i]>=SEA&&w[i]<.012&&tempAt(i)>0&&m[i]>.2&&!springs.includes(i)&&near(i).every(n=>Math.abs(h[i]-h[n])<.05);
+function found(i){if(!ok(i))return false;civ[i]=2;v[i]=0;return true}
+function fall(why){if(!houses)return;msg=`第${era}文明が${why}で滅びました`;era++;age=0;rest=200;houses=0;
+mon.forEach(o=>o.dead=true);for(let i=0;i<S;i++)if(civ[i]&&civ[i]<5)civ[i]=civ[i]>1&&Math.random()<.5?5:0}
+function monuments(){mon.forEach(o=>{if(h[o.i]<SEA||ice[o.i]>.01)o.dead=true});const live=mon.filter(o=>!o.dead).length;
+if(live>=Math.min(6,houses/50|0)||Math.random()>.03)return;const i=Math.random()*S|0;
+if(civ[i]<2||civ[i]>4||mon.some(o=>Math.hypot(o.i%N-i%N,(o.i/N|0)-(i/N|0))<9))return;
+civ[i]=6;mon.push({i,type:Math.random()*2|0,dead:false});if(mon.length>60)mon.shift()}
+function life(){houses=0;for(let i=0;i<S;i++)if(civ[i]>1&&civ[i]<5)houses++;
+monuments();if(houses)age++;if(rest)rest--;
+if(age>700&&houses>150&&Math.random()<.003)fall(['疫病','大地震','内乱','飢饉'][Math.random()*4|0]);
+if(!rest&&(!houses||Math.random()<.005))for(let k=0;k<30;k++)if(found(Math.random()*S|0))break;
+for(let i=0;i<S;i++){if(!civ[i]||civ[i]==6)continue;if(civ[i]==5){if(Math.random()<.001)civ[i]=0;continue}if(ash[i]>.7&&Math.random()<.02)collapse(i);if(!ok(i)){if(civ[i]>1)collapse(i);else civ[i]=0;continue}v[i]=0;
+if(Math.random()>.006)continue;const ns=near(i),j=ns[Math.random()*ns.length|0];if(!ok(j))continue;
+if(!civ[j]){civ[j]=1;v[j]=0}else if(civ[j]==1){if(houses<600&&Math.random()<.35)civ[j]=2}
+else if(civ[j]<4&&near(j).filter(n=>civ[n]>1).length>=civ[j]-1)civ[j]++}}
+const xy=i=>[i%N,i/N|0];
+function ring(c,r,f){const[x,y]=xy(c);for(let j=-r;j<=r;j++)for(let k=-r;k<=r;k++){const X=x+k,Y=y+j,a=1-Math.hypot(j,k)/r;if(a>0&&X>=0&&Y>=0&&X<N&&Y<N)f(Y*N+X,a)}}
+function collapse(i){if(civ[i]<2||civ[i]>4)return;civ[i]=5;const r=()=>(Math.random()-.5)*5;for(let k=0;k<3;k++){emit(i,2,r()*.5,1+Math.random(),r()*.5,1.6);emit(i,3,r(),3+Math.random()*5,r(),1.2)}}
+function burn(i){v[i]=0;collapse(i);if(civ[i]==1)civ[i]=0;mon.forEach(o=>{if(o.i==i)o.dead=true})}
+function erupt(i){if(vol)return;vol={i,t:0,flows:[],wx:Math.random()<.5?-1:1,wz:Math.random()-.5};msg='前兆：地震が起き、山がふくらんでいます'}
+function volcano(){cool*=.997;
+if(!vol){if(year>300&&cool<.6&&Math.random()<.004){let i=0;for(let k=0;k<60;k++){const j=Math.random()*S|0;if(h[j]+Math.abs(TS[j])*.3>h[i]+Math.abs(TS[i])*.3)i=j}erupt(i)}}
+else{const o=vol,t=o.t++,[x,y]=xy(o.i);
+if(t<80)ring(o.i,9,(i,a)=>h[i]=Math.min(1.1,h[i]+a*a*.0024));
+if(t==80){ring(o.i,3,(i,a)=>{h[i]-=a*.06});msg='噴火：噴煙柱が立ちのぼり、火山弾と溶岩が噴き出しています'}
+if(t>=80&&t<360){lava[o.i]+=.02;ring(o.i,8,(i,a)=>h[i]=Math.min(1.1,h[i]+a*a*.0006));
+for(let k=0;k<5;k++){const g=Math.random()*6.283,d=3+Math.random()*13,X=Math.round(x+Math.cos(g)*d),Y=Math.round(y+Math.sin(g)*d);if(X>=0&&Y>=0&&X<N&&Y<N)ring(Y*N+X,3,(i,a)=>{h[i]=Math.min(1.1,h[i]+a*.0016);ash[i]=Math.min(1,ash[i]+a*.05)})}cool=Math.min(5,cool+.02);ring(o.i,2,burn);
+for(let k=0;k<25;k++){const d=Math.random()**1.5*45,X=Math.round(x+o.wx*d+(Math.random()-.5)*d*.5),Y=Math.round(y+o.wz*d+(Math.random()-.5)*d*.5);
+if(X>=0&&Y>=0&&X<N&&Y<N){const i=Y*N+X;ash[i]=Math.min(1,ash[i]+.12);h[i]+=.00012;if(ash[i]>.6){v[i]*=.8;if(civ[i]<6&&Math.random()<.1)civ[i]=0}}}}
+if(t==150||t==240||t==320){msg='火砕流：高温の灰とガスが斜面を駆け下ります';for(let k=0;k<4;k++){const n=near(o.i);o.flows.push({i:n[k%n.length],n:38})}}
+o.flows=o.flows.filter(f=>{for(let k=0;k<2;k++){let j=f.i,low=9;for(const n of near(f.i)){const z=h[n]+ash[n]*.04+Math.random()*.015;if(z<low){low=z;j=n}}
+f.i=j;ring(j,2,i=>{burn(i);ash[i]=1;h[i]+=.0005});for(let p=0;p<3;p++)emit(j,0,(Math.random()-.5)*4,1+Math.random()*2,(Math.random()-.5)*4,1.2);if(--f.n<0||h[j]<SEA)return false}return true});
+if(t==360){const big=Math.random()<.3;if(big)ring(o.i,5,(i,a)=>h[i]-=Math.min(.08,a*.14));msg=big?'噴火終了：山頂が陥没してカルデラができました':'噴火終了：溶岩と噴出物が積もり、山が高くなりました'}
+if(t>440)vol=null}
+const flow=new Float32Array(S);
+for(let i=0;i<S;i++){if(lava[i]<.0005){lava[i]=0;continue}let j=i,low=h[i]+lava[i];for(const n of near(i)){const z=h[n]+lava[n];if(z<low){low=z;j=n}}
+if(j!=i){const q=Math.min(lava[i],(h[i]+lava[i]-low)*.5);flow[i]-=q;flow[j]+=q}}
+for(let i=0;i<S;i++){lava[i]+=flow[i];if(lava[i]<=0)continue;burn(i);rock[i]=1;sed[i]=ero[i]=ash[i]=0;
+const sea=h[i]<SEA,c=sea?lava[i]:Math.min(lava[i],.00045);lava[i]-=c;h[i]=Math.min(1.1,h[i]+c);w[i]=sea?w[i]:0;if(sea&&c>.001)emit(i,0,0,4,0,2)}}
+const alt=i=>h[i]-SEA+(16-CT)*.006;
+function quake(){if(!eq){if(year<200||Math.random()>.0015)return;
+const a=Math.random()*Math.PI,at=onPlate(),px=at%N,py=at/N|0,type=TS[at]>.3?0:TS[at]<-.3?1:2;
+eq={t:0,type,dx:Math.cos(a),dy:Math.sin(a),px,py};msg='地震：'+['逆断層で土地が隆起しています','正断層で土地が沈降しています','横ずれ断層で大地がずれました'][type]}
+const q=eq,t=q.t++,dist=i=>(i%N-q.px)*-q.dy+((i/N|0)-q.py)*q.dx;
+if(q.type==2&&t==8){const sx=Math.round(q.dx*4),sy=Math.round(q.dy*4),cl=z=>Math.max(0,Math.min(N-1,z));
+for(const A of[h,w,v,m,civ,rock,sed,ash,lava]){const old=A.slice();for(let i=0;i<S;i++)if(dist(i)>0)A[i]=old[cl((i/N|0)-sy)*N+cl(i%N-sx)]}
+mon.forEach(o=>{if(dist(o.i)>0){o.i=cl((o.i/N|0)+sy)*N+cl(o.i%N+sx);o.dead=true}})}
+for(let i=0;i<S;i++){const d=dist(i),f=Math.exp(-Math.abs(d)/14);
+if(q.type<2&&d>0)h[i]=Math.max(0,Math.min(1.1,h[i]+(q.type?-1:1)*f*.0045));
+if(Math.abs(d)<1.2){ero[i]=1;if(Math.random()<.1){v[i]=0;collapse(i)}}
+if(Math.abs(d)<14&&Math.random()<.004*(1-Math.abs(d)/14))collapse(i);
+if(t==20&&h[(q.py|0)*N+(q.px|0)]<SEA+.03&&h[i]<SEA+.05&&Math.abs(d)<30){if(civ[i]>1){collapse(i);msg='地震と津波：沿岸の建物が崩れました'}w[i]+=h[i]>=SEA?.03:0}}
+if(t==10)mon.forEach(o=>{if(Math.abs(dist(o.i))<8)o.dead=true});{
+}if(t>30)eq=null}
+function tectonics(){if(!TS||year%200==0){TS=new Float32Array(S);
+for(const p of plates){p.x=(p.x+Math.cos(p.a)*1.5+N)%N;p.y=(p.y+Math.sin(p.a)*1.5+N)%N}
+for(let i=0;i<S;i++){const x=i%N+Math.sin((i/N|0)/7)*4+Math.sin((i/N|0)/3)*1.5,y=(i/N|0)+Math.sin(i%N/8)*4;
+let a,b,da=1e9,db=1e9;for(const p of plates){const d=Math.hypot(x-p.x,y-p.y);if(d<da){b=a;db=da;a=p;da=d}else if(d<db){b=p;db=d}}
+const l=Math.hypot(b.x-a.x,b.y-a.y)||1,rel=((Math.cos(a.a)-Math.cos(b.a))*(b.x-a.x)+(Math.sin(a.a)-Math.sin(b.a))*(b.y-a.y))/l;
+TS[i]=rel*Math.exp(-(((db-da)/6)**2))}}
+for(let i=0;i<S;i++){const t=TS[i];if(t>.05)h[i]=Math.min(1.15,h[i]+t*.00025*Math.max(0,1.18-h[i])*(.55+.45*Math.sin(i%N*.55+Math.sin((i/N|0)*.4)*2)));
+else if(t<-.05)h[i]=Math.max(.08,h[i]+t*.00006)}
+if(year%900==450){plates[Math.random()*plates.length|0].a=Math.random()*6.283;msg='地殻変動：プレートの向きが変わりました。ぶつかる場所に山脈が育ちます'}}
+const onPlate=()=>{let i=0,best=-1;for(let k=0;k<30;k++){const j=Math.random()*S|0,z=TS?Math.abs(TS[j]):0;if(z>best){best=z;i=j}}return i};
+function glaciers(){const d=new Float32Array(S);for(let i=0;i<S;i++){const t=tempAt(i);
+if(h[i]>=SEA&&t<-4)ice[i]=Math.min(.06,ice[i]+.00012*CR/50);else if(ice[i]>0){const q=Math.min(ice[i],.00015+Math.max(0,t+3)*.00005);ice[i]-=q;w[i]+=q*.5}
+if(ice[i]<.004)continue;v[i]=0;if(civ[i]>1)collapse(i);else civ[i]=0;
+let j=i,low=h[i]+ice[i];for(const n of near(i))if(h[n]+ice[n]<low){low=h[n]+ice[n];j=n}
+if(j!=i){const q=Math.min(ice[i],(h[i]+ice[i]-low)*.08);d[i]-=q;d[j]+=q;h[i]-=q*.03;sed[j]=Math.min(1,sed[j]+q*3)}}
+for(let i=0;i<S;i++)ice[i]=Math.max(0,ice[i]+d[i])}
+function meteor(){if(!met){if(year<500||Math.random()>.0006)return;met={i:(12+Math.random()*72|0)*N+(12+Math.random()*72|0),t:0,r:9+Math.random()*7|0};msg='警告：巨大な隕石が接近しています'}
+if(met.t++<40)return;const{i:c,r}=met,[x,y]=xy(c),sea=h[c]<SEA,base=h[c],hit=r*3;met=null;flash=1;wave=0;
+for(let i=0;i<S;i++){const d=Math.hypot(i%N-x,(i/N|0)-y),a=d/r;
+if(a<1){const bowl=base-r*.016*(1-a*a)+(a<.22?(1-a/.22)*.07:0);h[i]=Math.max(0,Math.min(h[i],bowl));rock[i]=1;sed[i]=ero[i]=ice[i]=w[i]=lava[i]=0;if(a<.3&&!sea)lava[i]=.012}
+else if(a<1.8){const k=(1.8-a)/.8;h[i]=Math.min(1.15,h[i]+k*k*r*.008*(.7+Math.random()*.6));ash[i]=Math.max(ash[i],k)}
+if(d<hit){burn(i);springs=springs.filter(q=>q!=i);if(d<r*1.5)civ[i]=0;ash[i]=Math.max(ash[i],.8*(1-d/hit));if(d>r&&Math.random()<.02)for(let k=0;k<3;k++)emit(i,k?0:1,0,3+Math.random()*4,0,3)}
+if(sea&&h[i]>=SEA&&h[i]<SEA+.09&&d<55){burn(i);w[i]+=.05}}
+for(let k=0;k<260;k++){const g=Math.random()*6.283,u=4+Math.random()*22;emit(c,k%3?3:k%2?1:2,Math.cos(g)*u,5+Math.random()*24,Math.sin(g)*u,1+Math.random()*2.5)}
+cool=Math.min(9,cool+6);msg=sea?'隕石が海に衝突：巨大津波が沿岸を襲い、空が塵に覆われています':'隕石衝突：巨大クレーターができ、衝突の冬が訪れます';
+if(houses>80&&Math.random()<.7){fall('隕石衝突')}}
+function hydro(){const par=new Int32Array(S).fill(-1),seen=new Uint8Array(S),acc=new Float32Array(S),order=[],Q=[],F2=new Float32Array(S);
+const push=i=>{seen[i]=1;let k=Q.push(i)-1;while(k){const u=k-1>>1;if(F2[Q[u]]<=F2[i])break;Q[k]=Q[u];k=u}Q[k]=i},
+pop=()=>{const top=Q[0],last=Q.pop();if(Q.length){let k=0;for(;;){let c=2*k+1;if(c>=Q.length)break;if(c+1<Q.length&&F2[Q[c+1]]<F2[Q[c]])c++;if(F2[Q[c]]>=F2[last])break;Q[k]=Q[c];k=c}Q[k]=last}return top};
+for(let i=0;i<S;i++)if(h[i]<SEA||i<N||i>=S-N||i%N==0||i%N==N-1){F2[i]=Math.max(h[i],SEA);push(i)}
+while(Q.length){const c=pop();order.push(c);for(const n of near(c))if(!seen[n]){F2[n]=Math.max(h[n],F2[c]+1e-5);par[n]=c;push(n)}}
+for(const s of springs)acc[s]+=40;
+for(let k=order.length-1;k>=0;k--){const i=order[k];acc[i]+=1;if(par[i]>=0)acc[par[i]]+=acc[i]}
+WET.fill(0);const th=55*50/Math.max(15,CR);
+for(let i=0;i<S;i++){if(h[i]<SEA||lava[i]>.001||ice[i]>.004||WET[i]>=1)continue;
+if(F2[i]-h[i]>.008&&acc[i]>12){WET[i]=1;SF[i]=F2[i]}else if(acc[i]>th){WET[i]=Math.min(1,.6+acc[i]/th*.1);SF[i]=h[i]+.002;
+if(acc[i]>th*5)for(const n of near(i))if(!WET[n]&&h[n]>=SEA&&h[n]-h[i]<.02){WET[n]=.55;SF[n]=Math.max(h[n],h[i])+.002}}}}
+const mix=(a,b,t)=>a.map((c,k)=>c+(b[k]-c)*t);
+function draw(){let land=0,forest=0,snow=0,desert=0,tn=0,ln=0,fn=0,sn=0,pn=0,cn=0,rn=0;const pool=new Set(springs.flatMap(s=>[s,...near(s)]));
+for(let i=0;i<S;i++){let c;const t=tempAt(i);
+if(h[i]<SEA){c=mix([86,170,180],[24,62,104],Math.min(1,(SEA-h[i])*6));if(t<-6)c=[205,228,235]}
+else{land++;
+if(t<-2){c=[236,242,245];snow++}
+else{c=m[i]<.3?[214,186,122]:[152,140,106];if(m[i]<.3)desert++;
+const al=alt(i);c=mix(c,al<.14?(t>22?[40,122,54]:[88,142,54]):al<.28?[60,112,50]:al<.4?[48,90,62]:al<.5?[140,146,88]:[132,120,108],al<.5?Math.min(1,v[i]*1.2):.8);if(v[i]>.6){forest++;c=mix(c,[30,84,48],Math.max(0,G[i]-.35)*.7)}}
+c=mix(c,[216,192,136],sed[i]*.85);c=mix(c,[146,96,60],ero[i]*.8);c=mix(c,[52,46,46],Math.min(1,rock[i]*1.3));c=mix(c,[132,128,124],ash[i]*.9);
+if(civ[i]==5)c=mix(c,[120,118,105],.6);else if(civ[i]){c=(i%N)%2?[212,178,72]:[176,140,60];if(civ[i]>1)c=[150,138,120]}
+if(WET[i])c=mix(c,[72,112,104],.75);
+}
+if(ice[i]>.003)c=mix(c,(i*13+(i/N|0)*5)%11<2?[150,198,228]:[222,238,248],Math.min(1,ice[i]*70));
+if(lava[i]>.0005)c=[255,90+Math.min(130,lava[i]*4000)*Math.random(),20];const nz=1+((i*37)%11-5)*.012;B.set([c[0]*nz/255,c[1]*nz/255,c[2]*nz/255],i*3);
+if(h[i]>=SEA&&w[i]<.012&&!WET[i]&&!pool.has(i)&&(!civ[i]||civ[i]==5)&&t>=-2&&tn<2400){
+const al=alt(i),r=hs(i),dens=Math.max(0,G[i]-.32)*(al<.28?.8:al<.4?1:0),hue=.22+hs(i+5*S)*.12;
+if(v[i]>.5&&r<dens){size3(i,al>.34?.6:.8);
+if(t>19&&al<.06){put(trunks,tn++,i,.7,1.2);put(fronds,fn++,i,1.5,1.2)}
+else{put(trunks,tn++,i,.35,1.5);const pine=al>.26||t<8||(al>.14&&hs(i+4*S)>.5);
+if(pine){put(trees,pn,i,1.3,1.5);trees.setColorAt(pn++,tint.setHSL(.33+hs(i+6*S)*.07,.45,.17));dm.scale.multiplyScalar(.7);put(trees,pn,i,2.15,1.5);trees.setColorAt(pn++,tint.setHSL(.34,.45,.21))}
+else{put(leafy,ln,i,1.4,1.5);leafy.setColorAt(ln++,tint.setHSL(hue,.52,.27));dm.scale.multiplyScalar(.65);put(leafy,ln,i,2,3);leafy.setColorAt(ln++,tint.setHSL(hue,.55,.33))}}}
+else if(v[i]>.25&&al<.5&&r>.93&&sn<1200){size3(i,al>.4?.45:.6);put(shrubs,sn,i,.25,1.6);shrubs.setColorAt(sn++,tint.setHSL(al>.4?.19:hue,.42,al>.4?.34:.24))}
+dm.scale.set(1,1,1)}
+if(h[i]>=SEA&&!civ[i]&&w[i]<.006&&!pool.has(i)){if(m[i]<.3&&t>14&&(i*13)%31==0&&cn<300){size3(i,.7);put(cactus,cn++,i,.6)}dm.scale.set(1,1,1)}}
+let bn=0,qn=0;for(let i=0;i<S&&qn<1800;i++)if(civ[i]==5)for(let k=0;k<3;k++){dm.rotation.set(hs(i+k*S)-.5,hs(i+k*S+7)*6,hs(i+k*S+13)-.5);put(rubble,qn++,i+0,.12+k*.05,.9+k*.3)}dm.rotation.set(0,0,0);done(rubble,qn);for(let i=0;i<S&&bn<600;i++)if(civ[i]>1&&civ[i]<5){const tall=(civ[i]-1)*(.55+hs(i)*.35);dm.rotation.y=(hs(i+9)*4|0)*1.5708+(hs(i+11)-.5)*.3;dm.scale.set(1,tall,1);put(walls,bn,i,tall/2);dm.scale.set(1,1,1);put(roofs,bn,i,tall+.3);dm.rotation.y=0;roofs.setColorAt(bn,tint.set([0x8e4a36,0x6f3b2e,0xa0643f,0x55555a][(i*7)%4]));bn++}
+done(shrubs,sn);done(fronds,fn);if(shrubs.instanceColor)shrubs.instanceColor.needsUpdate=true;done(trees,pn);done(leafy,ln);done(trunks,tn);done(cactus,cn);if(leafy.instanceColor)leafy.instanceColor.needsUpdate=true;if(trees.instanceColor)trees.instanceColor.needsUpdate=true;const key=mon.map(o=>o.i+'/'+o.dead+'/'+(yAt(o.i)-ice[o.i]*40).toFixed(0)).join();if(key!=monKey){monKey=key;mons.clear();mon.forEach(monument)}done(walls,bn);done(roofs,bn);if(roofs.instanceColor)roofs.instanceColor.needsUpdate=true;
+terrain();P.needsUpdate=true;geo.attributes.color.needsUpdate=true;geo.computeVertexNormals();geo.computeBoundingSphere();
+const p=x=>Math.round(x/(land||1)*100);st={forest:p(forest),snow:p(snow),desert:p(desert),town:houses};
+$('stat').textContent=(run&&speed>1&&rate<speed*.8?`実際の速さ 約x${Math.max(1,Math.round(rate))}　`:'')+`${year*10}年　${clim>.6?'間氷期':clim<-.6?'氷河期':Math.sin(year*6.283/1600)>0?'寒冷化':'温暖化'} ${CT.toFixed(0)}℃\n森 ${st.forest}%　氷雪 ${st.snow}%　砂漠 ${st.desert}%　建物 ${st.town}軒　遺跡 ${mon.filter(o=>o.dead).length}`;
+}
+function quest(){$('goal').textContent=msg}
+const tools=['回転','盛る','削る'];
+tools.forEach((n,k)=>{const b=document.createElement('button');b.textContent=n;b.setAttribute('aria-pressed',k==0);b.onclick=()=>{tool=k;[...$('tools').children].slice(0,tools.length).forEach((x,j)=>x.setAttribute('aria-pressed',j==k))};$('tools').insertBefore(b,$('play'))});
+function paint(){if(!down||!tool)return;
+ray.setFromCamera(down,cam);const hit=ray.intersectObject(land3)[0];if(!hit)return;
+const c=z=>Math.max(0,Math.min(N-1,Math.round(z+47.5))),x=c(hit.point.x),y=c(hit.point.z);
+if(tool==3){const i=y*N+x;if(h[i]>=SEA&&!springs.some(s=>Math.hypot(s%N-x,(s/N|0)-y)<4))springs.push(i);return}
+if(tool==4){springs=springs.filter(s=>Math.hypot(s%N-x,(s/N|0)-y)>4);return}
+for(let j=-5;j<=5;j++)for(let k=-5;k<=5;k++){const X=x+k,Y=y+j,f=1-Math.hypot(j,k)/5;if(f>0&&X>=0&&Y>=0&&X<N&&Y<N){const i=Y*N+X;h[i]=Math.max(0,Math.min(1.1,h[i]+(tool==2?-1:1)*f*.012))}}}
+const ray=new THREE.Raycaster(),pts=new Map();
+function render(){const k=dist*Math.max(1,.95/cam.aspect);cam.position.set(Math.sin(yaw)*Math.cos(pitch)*k,Math.sin(pitch)*k,Math.cos(yaw)*Math.cos(pitch)*k);cam.lookAt((Math.random()-.5)*shake,-6+(Math.random()-.5)*shake,0);scene.fog.near=k-20;scene.fog.far=k+190;R.render(scene,cam)}
+function size(){const a=view.clientWidth,b=view.clientHeight;R.setSize(a,b,false);cam.aspect=a/b;cam.updateProjectionMatrix()}
+new ResizeObserver(()=>{size();if(h)render()}).observe(view);
+const ndc=e=>{const r=cv.getBoundingClientRect();return{x:(e.clientX-r.left)/r.width*2-1,y:1-(e.clientY-r.top)/r.height*2}};
+const zoom=f=>{dist=Math.max(60,Math.min(260,dist*f));render()};
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);$('hint').hidden=true;pts.set(e.pointerId,e);down=pts.size==1&&e.button==0?ndc(e):null;paint()};
+cv.onpointermove=e=>{const o=pts.get(e.pointerId);if(!o)return;
+if(pts.size==2){const b=[...pts].find(p=>p[0]!=e.pointerId)[1],l=q=>Math.hypot(q.clientX-b.clientX,q.clientY-b.clientY);zoom(l(o)/(l(e)||1))}
+else if(!tool||e.buttons&2){yaw-=(e.clientX-o.clientX)*.008;pitch=Math.max(.2,Math.min(1.45,pitch+(e.clientY-o.clientY)*.006));render()}
+else if(down)down=ndc(e);
+pts.set(e.pointerId,e)};
+cv.onpointerup=cv.onpointercancel=e=>{pts.delete(e.pointerId);down=null};
+cv.onwheel=e=>{e.preventDefault();zoom(e.deltaY>0?1.1:.9)};
+$('play').onclick=()=>{run=!run;$('play').textContent=run?'停止':'再開'};
+let speed=1,pend=0,rate=1;
+const SP_LIST=[1,2,3,5,10,25,100];
+$('fast').onclick=()=>{speed=rate=SP_LIST[(SP_LIST.indexOf(speed)+1)%SP_LIST.length];pend=0;$('fast').textContent='x'+speed;$('fast').setAttribute('aria-pressed',speed>1)};
+$('new').onclick=init;
+init();draw();requestAnimationFrame(animate);
+cv.oncontextmenu=e=>e.preventDefault();
+addEventListener('keydown',e=>{const k=e.key.toLowerCase(),b=$('tools').children;
+if('123'.includes(k)&&k)b[k-1].click();else if(k==' '){e.preventDefault();if(!e.repeat)$('play').click()}else if(k=='f')$('fast').click();else if(k=='n')$('new').click();
+else if(k.startsWith('arrow')){e.preventDefault();if(k=='arrowleft')yaw-=.1;if(k=='arrowright')yaw+=.1;if(k=='arrowup')pitch=Math.min(1.45,pitch+.06);if(k=='arrowdown')pitch=Math.max(.2,pitch-.06);render()}
+if(document.activeElement.tagName=='BUTTON')document.activeElement.blur()});
+let prev=performance.now();
+function tick(){const t0=performance.now(),el=Math.min(500,t0-prev);prev=t0;paint();
+if(run){pend=Math.min(speed*3,pend+speed*el/80);let n=0;while(pend>=1&&performance.now()-t0<60){step();pend--;n++}rate=rate*.9+n/(el/80||1)*.1}
+draw();quest();setTimeout(tick,Math.max(16,80-(performance.now()-t0)))}
+tick();
+</script>
+<script>if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js')</script>
+</body>
+</html>
